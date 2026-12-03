@@ -124,6 +124,52 @@ internal:
 ratelimit:
   trusted-proxies: ${USER_RATELIMIT_TRUSTED_PROXIES:172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.0/8}
 
+# ---- risk : 요청 단위 위험 평가 ----
+# RiskObservationInterceptor / RiskEngine 이 본 섹션을 참조한다.
+# 이 평가는 점수·등급·근거만 만들고 접근을 막지 않는다. 막는 판단은 결과를 받는
+# 쪽이 하며, 그래서 임계값을 조정해도 집행 규칙이 함께 흔들리지 않는다.
+# - enabled            : 꺼 두면 관측도 평가도 하지 않는다. 되돌릴 수단.
+# - policy-version     : 판정에 쓴 설정 판. 기록에 남겨 지난 판정을 재현한다.
+# - level              : 점수를 등급으로 접는 경계. 경계값은 그 등급에 든다.
+# - paths.cost         : 호출 자체가 외부 자원을 쓰는 경로. 요청량을 따로 센다.
+# - paths.excluded     : 평가하지 않는 경로. 인증 경로는 RateLimitFilter 담당이라
+#                        여기서 또 세면 같은 사건을 두 번 세게 된다.
+# - signals.*          : window-seconds 가 관찰 구간이자 카운터 수명이다. 이 값이
+#                        시간 감쇠를 대신하므로 따로 감쇠를 두지 않는다.
+#                        threshold 이상이면 발동하고 score 만큼 더한다.
+# 임계값은 실측 전 제안값이다. 정상 사용자가 걸리는 사례가 나오면 코드가 아니라
+# 이 값을 조정하고, 조정 내역을 남긴다.
+risk:
+  enabled: ${USER_RISK_ENABLED:true}
+  policy-version: ${USER_RISK_POLICY_VERSION:v1}
+  max-score: 100
+  level:
+    medium-from: 30
+    high-from: 60
+  paths:
+    cost:
+      - /api/v1/recommend
+      - /api/v1/trip
+    excluded:
+      - /api/v1/auth
+  auth-fail-burst:
+    window-seconds: 300
+    threshold: 5
+    score: 35
+  forbidden-path-retry:
+    window-seconds: 300
+    threshold: 3
+    score: 30
+  cost-path-spike:
+    window-seconds: 60
+    threshold: 10
+    score: 30
+  request-rate-spike:
+    window-seconds: 60
+    threshold: 60
+    score: 15
+  sensitive-after-fail-score: 25
+
 # ---- trip : 동기 trip 생성 facade 설정 ----
 # TripService 가 본 섹션을 참조한다.
 # - poll-timeout-seconds : agent 추천 draft 를 기다리는 최대 시간(초).
