@@ -48,7 +48,17 @@ public class RiskCounters {
         this.redis = redis;
     }
 
+    /**
+     * 카운터 열쇠.
+     *
+     * 주체가 없으면 만들지 않는다. null 을 그대로 이어 붙이면 "risk:cost:null" 이
+     * 되어 주인 없는 요청 전부가 한 칸을 함께 쓰게 된다. 그러면 남이 올려 둔 수에
+     * 걸려 멀쩡한 요청이 위험으로 보인다.
+     */
     public static String key(String name, Long userId) {
+        if (userId == null) {
+            throw new IllegalArgumentException("risk counter key requires a subject");
+        }
         return PREFIX + name + ":" + userId;
     }
 

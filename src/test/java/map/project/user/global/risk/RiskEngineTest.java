@@ -1,6 +1,7 @@
 package map.project.user.global.risk;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -182,6 +183,33 @@ class RiskEngineTest {
         assertThat(hit.code()).isEqualTo(RiskSignalCode.AUTH_FAIL_BURST);
         assertThat(hit.observed()).isEqualTo(7);
         assertThat(hit.threshold()).isEqualTo(5);
+    }
+
+    @Test
+    void 주체가_없는_맥락은_평가하지_않는다() {
+        // assess 는 집행 담당이 직접 부르는 공개 API 다. 주체 없이 들어오면 억지로
+        // 세지 말아야 한다 — 주인 없는 요청들이 한 칸을 함께 쓰면 남이 올려 둔 수에
+        // 걸려 멀쩡한 요청이 위험으로 보인다.
+        RiskAssessment result = engine.assess(
+                new RiskContext(null, "POST", "/api/v1/recommend", PathClass.COST, Instant.now()));
+
+        assertThat(result.degraded()).isTrue();
+        assertThat(result.reasons()).containsExactly(RiskSignalCode.EVAL_UNAVAILABLE);
+        assertThat(result.score()).isZero();
+    }
+
+    @Test
+    void 맥락_자체가_없어도_터지지_않는다() {
+        RiskAssessment result = engine.assess(null);
+
+        assertThat(result.degraded()).isTrue();
+        assertThat(result.reasons()).containsExactly(RiskSignalCode.EVAL_UNAVAILABLE);
+    }
+
+    @Test
+    void 주체_없는_열쇠는_만들지_않는다() {
+        assertThatThrownBy(() -> RiskCounters.key(RiskEngine.COUNTER_COST, null))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

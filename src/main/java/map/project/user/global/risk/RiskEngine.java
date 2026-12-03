@@ -38,11 +38,19 @@ public class RiskEngine {
     /**
      * 맥락 하나를 평가한다.
      *
+     * 주체가 없는 맥락은 평가하지 않는다. 셀 기준이 사용자이므로 주체가 없으면
+     * 셀 수가 없고, 억지로 세면 주인 없는 요청들이 한 칸을 함께 쓰게 된다.
+     * 주소 기준 제한은 관문과 RateLimitFilter 가 이미 맡고 있다.
+     *
      * 카운터를 읽지 못하면 점수를 지어내지 않고 "평가하지 못함" 으로 돌려준다.
      */
     public RiskAssessment assess(RiskContext context) {
+        String policyVersion = properties.getPolicyVersion();
+        if (context == null || context.userId() == null) {
+            return RiskAssessment.unavailable(policyVersion, Instant.now());
+        }
         Instant at = context.requestedAt() != null ? context.requestedAt() : Instant.now();
-        String version = properties.getPolicyVersion();
+        String version = policyVersion;
 
         String authFailKey  = RiskCounters.key(COUNTER_AUTH_FAIL, context.userId());
         String forbiddenKey = RiskCounters.key(COUNTER_FORBIDDEN, context.userId());
