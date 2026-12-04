@@ -25,6 +25,9 @@ import org.springframework.web.servlet.HandlerInterceptor;
  *
  * 세는 시점이 둘로 갈린다. 요청량은 들어올 때 세야 하고, 권한 거부와 토큰 거절은
  * 결과가 나와야 알 수 있어 끝난 뒤에 센다.
+ *
+ * 끝난 뒤에 세는 두 가지는 들어올 때의 판단을 다시 밟아야 한다. preHandle 이 일찍
+ * 돌아선 요청에도 afterCompletion 은 불리기 때문이다.
  */
 public class RiskObservationInterceptor implements HandlerInterceptor {
 
@@ -117,6 +120,12 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
     private void countRejectedToken(HttpServletRequest request) {
         Object rejected = request.getAttribute(JwtAuthenticationFilter.REJECTED_TOKEN_ATTR);
         if (!(rejected instanceof ErrorCode code)) {
+            return;
+        }
+        // 인증 경로는 세지 않는다. 토큰이 만료돼 재발급을 받으러 가는 것은 정상
+        // 흐름인데, 그때 묵은 토큰이 머리에 함께 실려 온다. 이것을 실패로 세면
+        // 토큰이 만료된 모든 사용자가 가만히 있어도 위험 점수를 쌓는다.
+        if (classifier.classify(classifier.normalize(request)) == PathClass.EXCLUDED) {
             return;
         }
         if (code != ErrorCode.EXPIRED_TOKEN && code != ErrorCode.BLACKLISTED_TOKEN) {

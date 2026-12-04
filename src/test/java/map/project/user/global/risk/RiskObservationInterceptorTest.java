@@ -197,6 +197,20 @@ class RiskObservationInterceptorTest {
     }
 
     @Test
+    void 인증_경로에서_거절된_토큰은_세지_않는다() {
+        // 토큰이 만료돼 재발급을 받으러 가는 것은 정상 흐름이고, 그때 묵은 토큰이
+        // 머리에 함께 실려 온다. 이것을 실패로 세면 토큰이 만료된 모든 사용자가
+        // 가만히 있어도 위험 점수를 쌓는다.
+        MockHttpServletRequest request = request("POST", "/api/v1/auth/token/refresh");
+        request.setAttribute(JwtAuthenticationFilter.REJECTED_TOKEN_ATTR, ErrorCode.EXPIRED_TOKEN);
+        when(subjectResolver.resolve(any())).thenReturn(Optional.of(USER));
+
+        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
+
+        assertThat(incremented).isEmpty();
+    }
+
+    @Test
     void 위조된_토큰은_주체를_믿을_수_없어_세지_않는다() {
         // 서명이 깨진 토큰의 주체로 카운터 열쇠를 만들면, 남의 식별자를 적어 보내
         // 그 사람의 점수를 올릴 수 있다.
