@@ -15,6 +15,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 public class RiskEnforcementInterceptor implements HandlerInterceptor {
 
     private static final Logger log = LoggerFactory.getLogger(RiskEnforcementInterceptor.class);
+    static final String ENFORCEMENT_ATTR = "map.risk.enforcement";
 
     private final PathClassifier classifier;
     private final RiskEnforcementPolicy policy;
@@ -38,6 +39,8 @@ public class RiskEnforcementInterceptor implements HandlerInterceptor {
         PathClass pathClass = classifier.classify(classifier.normalize(request));
         EnforcementDecision decision = policy.decide(pathClass, assessment);
 
+        request.setAttribute(ENFORCEMENT_ATTR, decision);
+
         return switch (decision) {
             case ALLOW -> true;
             case ALLOW_WITH_WARN -> {
@@ -45,19 +48,22 @@ public class RiskEnforcementInterceptor implements HandlerInterceptor {
                 yield true;
             }
             case THROTTLE -> {
-               ErrorResponse body = ErrorResponse.of(ErrorCode.RATE_LIMIT_EXCEEDED);
-               response.setStatus(ErrorCode.RATE_LIMIT_EXCEEDED.getHttpStatus().value());
-               response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-               response.setCharacterEncoding("UTF-8"); 
-               objectMapper.writeValue(response.getWriter(), body); 
+                log.info("집행=THROTTLE path={} level={}", request.getRequestURI(), assessment.level());
+                ErrorResponse body = ErrorResponse.of(ErrorCode.RATE_LIMIT_EXCEEDED);
+                response.setStatus(ErrorCode.RATE_LIMIT_EXCEEDED.getHttpStatus().value());
+                response.setHeader("Retry-After", "60");
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.setCharacterEncoding("UTF-8");
+                objectMapper.writeValue(response.getWriter(), body);
                 yield false;
             }
             case BLOCK -> {
+                log.info("집행=BLOCK path={} level={} degraded={}", request.getRequestURI(), assessment.level(), assessment.degraded());
                 ErrorResponse body = ErrorResponse.of(ErrorCode.RISK_BLOCKED);
-               response.setStatus(ErrorCode.RISK_BLOCKED.getHttpStatus().value());
-               response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-               response.setCharacterEncoding("UTF-8"); 
-               objectMapper.writeValue(response.getWriter(), body); 
+                response.setStatus(ErrorCode.RISK_BLOCKED.getHttpStatus().value());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.setCharacterEncoding("UTF-8");
+                objectMapper.writeValue(response.getWriter(), body);
                 yield false;
             }
         };
