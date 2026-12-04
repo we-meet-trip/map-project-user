@@ -76,10 +76,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private void writeErrorResponse(HttpServletResponse response) throws IOException {
-        ErrorResponse body = ErrorResponse.of(ErrorCode.RATE_LIMIT_EXCEEDED);
-        response.setStatus(ErrorCode.RATE_LIMIT_EXCEEDED.getHttpStatus().value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding("UTF-8");
-        objectMapper.writeValue(response.getWriter(), body);
+        ErrorResponse body = ErrorResponse.of(ErrorCode.RATE_LIMIT_EXCEEDED); //응답 본문 만들기
+        response.setStatus(ErrorCode.RATE_LIMIT_EXCEEDED.getHttpStatus().value()); // HTTP 상태코드 설정
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE); // JSON으로 보낼 거라고 선언
+        response.setCharacterEncoding("UTF-8"); 
+        objectMapper.writeValue(response.getWriter(), body); // 본문을 JSON으로 직접 씀
     }
 }
