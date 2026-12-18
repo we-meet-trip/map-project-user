@@ -33,6 +33,7 @@ class RiskAuditSignalDetailTest {
 
     private ch.qos.logback.classic.Logger logger;
     private ListAppender<ILoggingEvent> appender;
+    private Level originalLevel;
 
     @BeforeEach
     void attachAppender() {
@@ -42,6 +43,9 @@ class RiskAuditSignalDetailTest {
         appender.setContext(context);
         appender.start();
         logger.addAppender(appender);
+        // 원래 수준을 기억해 두었다가 되돌린다. 돌려놓지 않으면 이 테스트가
+        // 같은 로거를 쓰는 다른 테스트의 출력 조건을 바꿔 버린다.
+        originalLevel = logger.getLevel();
         logger.setLevel(Level.INFO);
     }
 
@@ -49,6 +53,7 @@ class RiskAuditSignalDetailTest {
     void detachAppender() {
         logger.detachAppender(appender);
         appender.stop();
+        logger.setLevel(originalLevel);
     }
 
     /** 기록된 한 줄을 완성된 문장으로 돌려준다. */
