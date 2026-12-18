@@ -65,13 +65,28 @@ public class RiskAuditInterceptor implements HandlerInterceptor {
                 assessment.degraded());
     }
 
+    /**
+     * 발동한 신호를 기록용 문자열로 만든다.
+     *
+     * 코드만 남기면 "걸렸다" 는 알아도 "얼마나 넘겨서 걸렸는지" 를 모른다. 정상
+     * 사용자가 임계를 간신히 넘은 것과 한참 넘긴 것은 임계값을 올릴지 내릴지에
+     * 정반대 근거가 되므로, 관측값과 임계값을 함께 남긴다.
+     */
     private String signalCodes(RiskAssessment assessment) {
         if (assessment.signals().isEmpty()) {
             return assessment.reasons().toString();
         }
         return assessment.signals().stream()
-                .map(h -> h.code().name())
+                .map(RiskAuditInterceptor::describe)
                 .toList()
                 .toString();
+    }
+
+    /** 파생 신호는 셀 값이 없어 코드만 남긴다. */
+    private static String describe(SignalHit hit) {
+        if (hit.threshold() <= 0) {
+            return hit.code().name();
+        }
+        return hit.code().name() + "(" + hit.observed() + "/" + hit.threshold() + ")";
     }
 }
