@@ -34,6 +34,8 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
 
     /** 끝난 뒤에 셀 때 쓰려고 들어올 때 확인한 주체를 적어 둔다. */
     static final String SUBJECT_ATTR = "map.risk.subject";
+    /** preHandle 이 올린 열쇠. 제한·차단으로 끝나면 afterCompletion 이 되돌린다. */
+    static final String COUNTED_KEY_ATTR = "map.risk.counted-key";
 
     private final RiskProperties properties;
     private final PathClassifier classifier;
@@ -69,14 +71,18 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
 
         request.setAttribute(SUBJECT_ATTR, userId);
 
+        String countedKey;
         if (pathClass == PathClass.COST) {
-            counters.increment(RiskCounters.key(RiskEngine.COUNTER_COST, userId),
+            countedKey = RiskCounters.key(RiskEngine.COUNTER_COST, userId);
+            counters.increment(countedKey,
                     window(properties.getCostPathSpike().getWindowSeconds()));
         } else {
             // 고비용 경로는 위에서 따로 센다. 여기서 또 세면 한 요청이 두 신호에 들어간다.
-            counters.increment(RiskCounters.key(RiskEngine.COUNTER_REQUEST, userId),
+            countedKey = RiskCounters.key(RiskEngine.COUNTER_REQUEST, userId);
+            counters.increment(countedKey,
                     window(properties.getRequestRateSpike().getWindowSeconds()));
         }
+        request.setAttribute(COUNTED_KEY_ATTR, countedKey);
 
         RiskContext context = new RiskContext(userId, request.getMethod(), path, pathClass, Instant.now());
         request.setAttribute(ASSESSMENT_ATTR, engine.assess(context));
@@ -90,6 +96,27 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
             return;
         }
         countForbidden(request, response);
+        undoCountIfRejected(request);
+    }
+
+    /**
+     * 제한·차단으로 끝난 요청은 세었던 것을 되돌린다.
+     *
+     * 세는 자리가 집행보다 앞이라, 막힌 시도까지 창에 쌓인다. 그대로 두면 한 번
+     * 걸린 사용자가 재시도만으로 창을 계속 채워, 가만히 기다리는 것 말고는
+     * 풀려날 방법이 없다. 막힌 요청은 자원을 쓰지 않았으므로 세지 않는 것이 맞다.
+     *
+     * 되돌리는 쪽을 고른 이유는, 세는 시점을 집행 뒤로 미루면 지금 요청의 평가에
+     * 그 수를 쓸 수 없어 순환이 생기기 때문이다.
+     */
+    private void undoCountIfRejected(HttpServletRequest request) {
+        Object decision = request.getAttribute(RiskEnforcementInterceptor.ENFORCEMENT_ATTR);
+        if (decision != EnforcementDecision.THROTTLE && decision != EnforcementDecision.BLOCK) {
+            return;
+        }
+        if (request.getAttribute(COUNTED_KEY_ATTR) instanceof String key) {
+            counters.decrement(key);
+        }
     }
 
     /** 권한 거부는 응답이 정해진 뒤에야 알 수 있다. */

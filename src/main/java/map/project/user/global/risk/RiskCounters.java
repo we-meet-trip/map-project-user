@@ -32,6 +32,7 @@ public class RiskCounters {
 
     // INCR 와 EXPIRE 사이가 벌어지면 수명 없는 키가 남는다. 한 번에 처리한다.
     private static final DefaultRedisScript<Long> INCREMENT;
+    private static final DefaultRedisScript<Long> DECREMENT;
 
     static {
         INCREMENT = new DefaultRedisScript<>();
@@ -40,6 +41,19 @@ public class RiskCounters {
                         + "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end\n"
                         + "return c");
         INCREMENT.setResultType(Long.class);
+
+        // 되돌리기. 키가 있을 때만 줄인다.
+        //
+        // 그냥 DECR 하면 이미 만료된 창에 -1 짜리 키를 새로 만들고, 그 키에는
+        // 만료가 걸려 있지 않아 영영 남는다. 다음 창의 첫 요청은 INCR 로 0 이
+        // 되어 EXPIRE 분기(c == 1)도 타지 않는다.
+        DECREMENT = new DefaultRedisScript<>();
+        DECREMENT.setScriptText(
+                "if redis.call('EXISTS', KEYS[1]) == 1 then\n"
+                        + "  return redis.call('DECR', KEYS[1])\n"
+                        + "end\n"
+                        + "return 0");
+        DECREMENT.setResultType(Long.class);
     }
 
     private final StringRedisTemplate redis;
@@ -67,6 +81,22 @@ public class RiskCounters {
      *
      * @return 올린 뒤의 값. 저장소에 닿지 못하면 비어 있다.
      */
+    /**
+     * 올려 둔 수를 되돌린다.
+     *
+     * 세는 자리가 집행보다 앞이라, 제한·차단된 시도까지 창에 쌓인다. 그대로 두면
+     * 한 번 걸린 사용자가 재시도만으로 창을 계속 채워 스스로 풀려날 수 없다.
+     * 제한된 요청은 자원을 쓰지 않았으므로 되돌린다.
+     */
+    public Optional<Long> decrement(String key) {
+        try {
+            return Optional.ofNullable(redis.execute(DECREMENT, List.of(key)));
+        } catch (Exception e) {
+            log.warn("risk counter decrement failed key={} cause={}", key, e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
     public Optional<Long> increment(String key, Duration window) {
         try {
             Long count = redis.execute(INCREMENT, List.of(key),

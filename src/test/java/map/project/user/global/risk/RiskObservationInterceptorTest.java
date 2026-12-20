@@ -33,6 +33,7 @@ class RiskObservationInterceptorTest {
     private final RiskEngine engine = new RiskEngine(properties, counters);
 
     private final List<String> incremented = new ArrayList<>();
+    private final List<String> decremented = new ArrayList<>();
 
     private final RiskObservationInterceptor interceptor =
             new RiskObservationInterceptor(properties, classifier, counters, engine);
@@ -42,6 +43,10 @@ class RiskObservationInterceptorTest {
         when(counters.increment(any(), any())).thenAnswer(call -> {
             incremented.add(call.getArgument(0));
             return Optional.of(1L);
+        });
+        when(counters.decrement(any())).thenAnswer(call -> {
+            decremented.add(call.getArgument(0));
+            return Optional.of(0L);
         });
     }
 
@@ -226,5 +231,65 @@ class RiskObservationInterceptorTest {
 
         assertThat(incremented).contains(
                 RiskCounters.key(RiskEngine.COUNTER_FORBIDDEN, USER));
+    }
+
+    // ── 막힌 요청이 창을 연장하지 않는다 ──────────────────────────────
+
+    /** preHandle 로 한 번 세고, 주어진 판정으로 끝낸다. */
+    private void requestEndingWith(EnforcementDecision decision) throws Exception {
+        login();
+        MockHttpServletRequest request = request("POST", "/api/v1/recommend");
+        interceptor.preHandle(request, new MockHttpServletResponse(), null);
+        if (decision != null) {
+            request.setAttribute(RiskEnforcementInterceptor.ENFORCEMENT_ATTR, decision);
+        }
+        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
+    }
+
+    @Test
+    void 제한된_요청은_세었던_것을_되돌린다() throws Exception {
+        requestEndingWith(EnforcementDecision.THROTTLE);
+
+        String key = RiskCounters.key(RiskEngine.COUNTER_COST, USER);
+        assertThat(incremented).contains(key);
+        assertThat(decremented).contains(key);
+    }
+
+    @Test
+    void 차단된_요청도_되돌린다() throws Exception {
+        requestEndingWith(EnforcementDecision.BLOCK);
+
+        assertThat(decremented).contains(RiskCounters.key(RiskEngine.COUNTER_COST, USER));
+    }
+
+    @Test
+    void 통과한_요청은_되돌리지_않는다() throws Exception {
+        requestEndingWith(EnforcementDecision.ALLOW);
+
+        assertThat(incremented).contains(RiskCounters.key(RiskEngine.COUNTER_COST, USER));
+        assertThat(decremented).isEmpty();
+    }
+
+    @Test
+    void 집행이_붙지_않은_환경에서는_되돌리지_않는다() throws Exception {
+        requestEndingWith(null);
+
+        assertThat(decremented).isEmpty();
+    }
+
+    @Test
+    void 막힌_뒤_재시도를_반복해도_창이_늘지_않는다() throws Exception {
+        // 이것이 고치려는 증상이다. 되돌리지 않으면 재시도 횟수만큼 창이 채워져
+        // 가만히 기다리는 것 말고는 풀려날 방법이 없다.
+        for (int retry = 1; retry <= 10; retry++) {
+            requestEndingWith(EnforcementDecision.THROTTLE);
+        }
+
+        String key = RiskCounters.key(RiskEngine.COUNTER_COST, USER);
+        long added = incremented.stream().filter(key::equals).count();
+        long undone = decremented.stream().filter(key::equals).count();
+        assertThat(added).isEqualTo(10);
+        assertThat(undone).isEqualTo(10);
+        assertThat(added - undone).isZero();
     }
 }
