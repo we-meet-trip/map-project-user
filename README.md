@@ -125,6 +125,8 @@ risk.audit user_id=42 method=POST path=/api/v1/recommend score=60 level=HIGH sig
 - 시나리오 6종 결과표: [docs/risk/scenario-results.md](docs/risk/scenario-results.md)
 - 정상 시나리오 목록과 알려진 오탐: [docs/risk/normal-scenarios.md](docs/risk/normal-scenarios.md)
 - 실제 스택의 `risk.audit` 로그 분석(오탐 후보·임계 여유): `python3 scripts/risk/analyze_audit.py audit.log`
+- 통합 시연(실제 스택에서 200 → 429 → 403): [docs/risk/demo.md](docs/risk/demo.md), 스크립트 `scripts/risk/demo.sh`
+- 한계 및 개선안: [docs/risk/limitations.md](docs/risk/limitations.md)
 - 집행 전후 지연 측정(k6): [docs/risk/performance.md](docs/risk/performance.md), 스크립트 `scripts/risk-perf/risk-latency.js`
 
 ## 폴더 구조
