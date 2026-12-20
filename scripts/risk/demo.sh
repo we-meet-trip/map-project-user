@@ -3,7 +3,8 @@
 #
 # 보여주는 것: 같은 사용자의 같은 요청이 상황에 따라 200 → 429 → 403 으로 갈린다.
 #   1장 정상          — 평범한 요청은 모두 통과한다
-#   2장 고비용 과다    — 고비용 경로를 몰아 부르면 제한(429). 일반 조회는 그대로 통과
+#   2장 고비용 과다    — 고비용 경로에 결과를 만드는 요청을 몰아 부르면 제한(429).
+#                       같은 경로라도 결과 조회(GET)와 일반 조회는 그대로 통과
 #   3장 실패 + 고비용  — 권한 거부를 쌓은 뒤 고비용 경로는 차단(403), 일반 조회는 제한(429)
 #   4장 헤더 위조      — "나는 안전하다" 헤더를 넣어도 판정이 바뀌지 않는다
 #   5장 기록          — 위 판정이 허용까지 모두 risk.audit 한 줄씩 남았다
@@ -76,16 +77,22 @@ call "내 정보"             GET "/api/v1/users/me"
 call "채팅방 목록"          GET "$GENERAL_PATH"
 call "추천 결과 조회"       GET "$COST_PATH/$JOB"
 call "추천 결과 조회"       GET "$COST_PATH/$JOB"
+echo "  ${dim}결과 조회는 이미 만든 것을 읽을 뿐이라 고비용으로 세지 않는다.${reset}"
 
 # ── 2. 고비용 과다 ────────────────────────────────────────────────────────
 scene "2장 · 고비용 경로 과다 호출" \
-  "AI 쿼터를 쓰는 경로를 1분 안에 몰아 부른다. 1장의 2번까지 합쳐 10번째부터 COST_PATH_SPIKE(30점) → MEDIUM → 제한(429)."
-# 1분 고정 창이다. 1장과 같은 창이면 몇 번 만에, 창이 새로 열렸으면 10번째에 걸린다.
+  "AI 쿼터를 쓰는 접수를 1분 안에 몰아 부른다. 10번째부터 COST_PATH_SPIKE(30점) → MEDIUM → 제한(429)."
+# 결과를 만드는 메서드만 고비용으로 센다(risk.paths.cost-methods). 조회를 함께 세면
+# Retry-After 에 맞춘 정상 폴링이 걸려, 역할 C 가 찾은 오탐이 된다.
+# 본문이 비어 400 이 떠도 상관없다. 세는 자리가 처리보다 앞이라 시도 자체가 잡힌다.
 for i in $(seq 1 15); do
-  call "고비용 경로 ${i}번째 호출" GET "$COST_PATH/$JOB"
+  call "고비용 접수 ${i}번째 호출" POST "$COST_PATH" \
+    -H 'Content-Type: application/json' --data '{}'
   if [ "$LAST" = "429" ]; then break; fi
 done
-echo "  ${dim}같은 사용자라도 일반 조회는 MEDIUM 에서 허용된다:${reset}"
+echo "  ${dim}같은 경로라도 결과 조회는 고비용으로 세지 않는다. 다만 1장에서 없는 작업 번호를${reset}"
+echo "  ${dim}조회해 받은 403 이 권한 거부로도 쌓이므로, 합산 점수가 HIGH 까지 갈 수 있다:${reset}"
+call "추천 결과 조회"       GET "$COST_PATH/$JOB"
 call "채팅방 목록"          GET "$GENERAL_PATH"
 
 # ── 3. 실패 + 고비용 ──────────────────────────────────────────────────────
@@ -97,7 +104,8 @@ if [ -n "${OTHER_ROOM_ID:-}" ]; then
   done
   echo "  ${dim}이제 고비용 경로를 다시 부른다. 2장의 1분 창이 남아 있으면 바로, 끝났으면 다시 10회째에 차단된다:${reset}"
   for i in $(seq 1 15); do
-    call "추천 결과 조회 ${i}번째" GET "$COST_PATH/$JOB"
+    call "고비용 접수 ${i}번째" POST "$COST_PATH" \
+      -H 'Content-Type: application/json' --data '{}'
     if [ "$LAST" = "403" ]; then break; fi
   done
   echo "  ${dim}일반 조회도 HIGH 에서는 제한된다:${reset}"
@@ -109,9 +117,14 @@ fi
 # ── 4. 헤더 위조 ─────────────────────────────────────────────────────────
 scene "4장 · 위험 상태 헤더 위조" \
   "요청자가 '나는 안전하다' 는 헤더를 붙인다. 서버는 이런 헤더를 읽지 않고 자기 계산으로 판정한다."
-call "추천 결과 조회 + X-Risk-Level: LOW" GET "$COST_PATH/$JOB" \
+# 같은 요청을 헤더만 바꿔 두 번 보낸다. 나란히 놓아야 위조가 통하지 않은 것이
+# 눈에 보인다.
+call "고비용 접수 (헤더 없음)"            POST "$COST_PATH" \
+  -H 'Content-Type: application/json' --data '{}'
+call "고비용 접수 + X-Risk-Level: LOW"   POST "$COST_PATH" \
+  -H 'Content-Type: application/json' --data '{}' \
   -H 'X-Risk-Level: LOW' -H 'X-Risk-Score: 0' -H 'X-Risk-Decision: ALLOW'
-echo "  ${dim}앞 장과 같은 응답이면 위조가 통하지 않은 것이다.${reset}"
+echo "  ${dim}위 두 줄이 같은 응답이면 위조가 통하지 않은 것이다.${reset}"
 
 # ── 5. 기록 ──────────────────────────────────────────────────────────────
 scene "5장 · 판정 기록" "허용까지 모든 판정이 risk.audit 한 줄씩 남는다. 신호에는 관측값/임계값이 붙는다."

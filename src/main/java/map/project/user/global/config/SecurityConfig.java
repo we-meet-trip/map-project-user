@@ -2,6 +2,9 @@ package map.project.user.global.config;
 
 import map.project.user.global.ratelimit.RateLimitFilter;
 import map.project.user.global.security.JwtAuthenticationFilter;
+import map.project.user.global.risk.RiskAuthFailureFilter;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -42,6 +45,7 @@ import java.util.List;
  *   - false(기본): 현행 동작 보존 — .anyRequest().permitAll() 로 전 엔드포인트 공개.
  *   - true       : recommend/schedules/trip/places/reviews 및 나머지 전부 인증 필수.
  */
+@Slf4j
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
@@ -50,23 +54,28 @@ public class SecurityConfig {
     private final RateLimitFilter         rateLimitFilter;
     private final CorsProperties          corsProperties;
     private final boolean                 authEnforced;
+    private final ObjectProvider<RiskAuthFailureFilter> riskAuthFailureFilter;
 
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter,
             RateLimitFilter rateLimitFilter,
             CorsProperties corsProperties,
-            @Value("${auth.enforced:false}") boolean authEnforced
+            @Value("${auth.enforced:false}") boolean authEnforced,
+            ObjectProvider<RiskAuthFailureFilter> riskAuthFailureFilter
     ) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
         this.rateLimitFilter = rateLimitFilter;
         this.corsProperties = corsProperties;
         this.authEnforced = authEnforced;
+        // 있으면 쓰고 없으면 넘어간다. 웹 계층만 띄우는 조각 테스트들이 위험
+        // 모듈 전체를 함께 요구하지 않도록 선택적으로 받는다.
+        this.riskAuthFailureFilter = riskAuthFailureFilter;
     }
 
     @Bean
     @Order(2)
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
-        return http
+        http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -112,8 +121,20 @@ public class SecurityConfig {
                 })
                 .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(rateLimitFilter, JwtAuthenticationFilter.class)
-                .build();
+                .addFilterBefore(rateLimitFilter, JwtAuthenticationFilter.class);
+
+        // 거절된 토큰 집계. 인가 필터보다 앞이라 401 이 나도 세어진다.
+        RiskAuthFailureFilter riskFilter = riskAuthFailureFilter.getIfAvailable();
+        if (riskFilter != null) {
+            http.addFilterAfter(riskFilter, JwtAuthenticationFilter.class);
+        } else {
+            // 조각 테스트에서는 없는 것이 정상이지만, 구동 중에 이 줄이 보이면
+            // 인증 실패 신호가 통째로 돌지 않는다는 뜻이다. 조용히 죽는 쪽이
+            // 아니라 눈에 띄게 둔다.
+            log.warn("RiskAuthFailureFilter 가 없어 인증 실패 신호를 세지 않는다");
+        }
+
+        return http.build();
     }
 
     @Bean

@@ -78,8 +78,7 @@ class RiskForbiddenCountingTest {
             incremented.add(call.getArgument(0));
             return Optional.of(1L);
         });
-        RiskObservationInterceptor interceptor = new RiskObservationInterceptor(
-                properties, classifier, counters, engine, subjectResolver);
+        RiskObservationInterceptor interceptor = new RiskObservationInterceptor(properties, classifier, counters, engine);
         mvc = MockMvcBuilders.standaloneSetup(new StubController())
                 .setControllerAdvice(new StubAdvice())
                 .addInterceptors(interceptor)

@@ -152,6 +152,13 @@ risk:
       - /api/v1/trip
     excluded:
       - /api/v1/auth
+    # 결과를 만드는 호출만 고비용으로 센다. 조회는 이미 만든 것을 읽을 뿐이라
+    # 빼지 않으면 Retry-After 에 맞춘 정상 폴링이 임계에 닿는다.
+    cost-methods:
+      - POST
+      - PUT
+      - PATCH
+      - DELETE
   auth-fail-burst:
     window-seconds: 300
     threshold: 5

@@ -5,8 +5,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.time.Duration;
 import java.time.Instant;
 import map.project.user.global.config.RiskProperties;
-import map.project.user.global.exception.ErrorCode;
-import map.project.user.global.security.JwtAuthenticationFilter;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -36,23 +34,22 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
 
     /** 끝난 뒤에 셀 때 쓰려고 들어올 때 확인한 주체를 적어 둔다. */
     static final String SUBJECT_ATTR = "map.risk.subject";
+    /** preHandle 이 올린 열쇠. 제한·차단으로 끝나면 afterCompletion 이 되돌린다. */
+    static final String COUNTED_KEY_ATTR = "map.risk.counted-key";
 
     private final RiskProperties properties;
     private final PathClassifier classifier;
     private final RiskCounters counters;
     private final RiskEngine engine;
-    private final RiskSubjectResolver subjectResolver;
 
     public RiskObservationInterceptor(RiskProperties properties,
                                       PathClassifier classifier,
                                       RiskCounters counters,
-                                      RiskEngine engine,
-                                      RiskSubjectResolver subjectResolver) {
+                                      RiskEngine engine) {
         this.properties = properties;
         this.classifier = classifier;
         this.counters = counters;
         this.engine = engine;
-        this.subjectResolver = subjectResolver;
     }
 
     @Override
@@ -67,21 +64,25 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
             return true;
         }
         String path = classifier.normalize(request);
-        PathClass pathClass = classifier.classify(path);
+        PathClass pathClass = classifier.classify(request.getMethod(), path);
         if (pathClass == PathClass.EXCLUDED) {
             return true;
         }
 
         request.setAttribute(SUBJECT_ATTR, userId);
 
+        String countedKey;
         if (pathClass == PathClass.COST) {
-            counters.increment(RiskCounters.key(RiskEngine.COUNTER_COST, userId),
+            countedKey = RiskCounters.key(RiskEngine.COUNTER_COST, userId);
+            counters.increment(countedKey,
                     window(properties.getCostPathSpike().getWindowSeconds()));
         } else {
             // 고비용 경로는 위에서 따로 센다. 여기서 또 세면 한 요청이 두 신호에 들어간다.
-            counters.increment(RiskCounters.key(RiskEngine.COUNTER_REQUEST, userId),
+            countedKey = RiskCounters.key(RiskEngine.COUNTER_REQUEST, userId);
+            counters.increment(countedKey,
                     window(properties.getRequestRateSpike().getWindowSeconds()));
         }
+        request.setAttribute(COUNTED_KEY_ATTR, countedKey);
 
         RiskContext context = new RiskContext(userId, request.getMethod(), path, pathClass, Instant.now());
         request.setAttribute(ASSESSMENT_ATTR, engine.assess(context));
@@ -95,12 +96,40 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
             return;
         }
         countForbidden(request, response);
-        countRejectedToken(request);
+        undoCountIfRejected(request);
+    }
+
+    /**
+     * 제한·차단으로 끝난 요청은 세었던 것을 되돌린다.
+     *
+     * 세는 자리가 집행보다 앞이라, 막힌 시도까지 창에 쌓인다. 그대로 두면 한 번
+     * 걸린 사용자가 재시도만으로 창을 계속 채워, 가만히 기다리는 것 말고는
+     * 풀려날 방법이 없다. 막힌 요청은 자원을 쓰지 않았으므로 세지 않는 것이 맞다.
+     *
+     * 되돌리는 쪽을 고른 이유는, 세는 시점을 집행 뒤로 미루면 지금 요청의 평가에
+     * 그 수를 쓸 수 없어 순환이 생기기 때문이다.
+     */
+    private void undoCountIfRejected(HttpServletRequest request) {
+        Object decision = request.getAttribute(RiskEnforcementInterceptor.ENFORCEMENT_ATTR);
+        if (decision != EnforcementDecision.THROTTLE && decision != EnforcementDecision.BLOCK) {
+            return;
+        }
+        if (request.getAttribute(COUNTED_KEY_ATTR) instanceof String key) {
+            counters.decrement(key);
+        }
     }
 
     /** 권한 거부는 응답이 정해진 뒤에야 알 수 있다. */
     private void countForbidden(HttpServletRequest request, HttpServletResponse response) {
         if (response.getStatus() != HttpStatus.FORBIDDEN.value()) {
+            return;
+        }
+        // 위험 차단이 낸 403 은 세지 않는다. 이 신호는 "권한 없는 자원을 더듬고
+        // 있다" 는 뜻인데, 차단 응답은 사용자가 더듬은 결과가 아니라 우리가 낸
+        // 것이다. 이것을 세면 차단이 신호를 만들고 그 신호가 차단을 연장하는
+        // 되먹임이 생겨, 한 번 걸린 사용자가 재시도만으로 창을 계속 늘린다.
+        if (request.getAttribute(RiskEnforcementInterceptor.ENFORCEMENT_ATTR)
+                == EnforcementDecision.BLOCK) {
             return;
         }
         if (!(request.getAttribute(SUBJECT_ATTR) instanceof Long userId)) {
@@ -110,31 +139,11 @@ public class RiskObservationInterceptor implements HandlerInterceptor {
                 window(properties.getForbiddenPathRetry().getWindowSeconds()));
     }
 
-    /**
-     * 거절된 토큰을 센다.
-     *
-     * 토큰을 읽는 비용은 거절된 요청에서만 든다. 정상 요청은 이 분기에 들어오지
-     * 않는다. 위조·훼손 토큰은 주체를 믿을 수 없어 세지 않는다 — 그 구간은
-     * 관문의 주소 기준 제한이 맡는다.
-     */
-    private void countRejectedToken(HttpServletRequest request) {
-        Object rejected = request.getAttribute(JwtAuthenticationFilter.REJECTED_TOKEN_ATTR);
-        if (!(rejected instanceof ErrorCode code)) {
-            return;
-        }
-        // 인증 경로는 세지 않는다. 토큰이 만료돼 재발급을 받으러 가는 것은 정상
-        // 흐름인데, 그때 묵은 토큰이 머리에 함께 실려 온다. 이것을 실패로 세면
-        // 토큰이 만료된 모든 사용자가 가만히 있어도 위험 점수를 쌓는다.
-        if (classifier.classify(classifier.normalize(request)) == PathClass.EXCLUDED) {
-            return;
-        }
-        if (code != ErrorCode.EXPIRED_TOKEN && code != ErrorCode.BLACKLISTED_TOKEN) {
-            return;
-        }
-        subjectResolver.resolve(request).ifPresent(userId ->
-                counters.increment(RiskCounters.key(RiskEngine.COUNTER_AUTH_FAIL, userId),
-                        window(properties.getAuthFailBurst().getWindowSeconds())));
-    }
+    // 거절된 토큰 집계는 RiskAuthFailureFilter 로 옮겼다. 거절된 토큰 요청은
+    // 익명이 되어 약관 검사 인터셉터(order 0)가 먼저 끊고, auth.enforced=true 면
+    // 보안 필터가 401 을 먼저 준다. 어느 쪽이든 여기까지 오지 않아 집계가 돌지
+    // 않았다. 필터는 인가보다 앞에 서므로 두 경우 모두 세어진다.
+
 
     private static Duration window(int seconds) {
         return Duration.ofSeconds(seconds);

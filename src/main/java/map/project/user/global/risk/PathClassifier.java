@@ -28,18 +28,41 @@ public class PathClassifier {
                 .replaceAll("/{2,}", "/");
     }
 
-    /** 정규화를 마친 경로의 자원 등급. */
-    public PathClass classify(String normalizedPath) {
+    /**
+     * 정규화를 마친 요청의 자원 등급.
+     *
+     * 경로만으로는 등급이 갈리지 않는다. 추천 접수(POST)는 모델을 돌려 쿼터를
+     * 쓰지만 결과 조회(GET)는 이미 만들어 둔 것을 읽기만 한다. 조회까지 고비용으로
+     * 세면 Retry-After 에 맞춰 3초마다 확인하는 정상 사용자가 1분 안에 임계에 닿는다.
+     */
+    public PathClass classify(String method, String normalizedPath) {
         if (normalizedPath == null) {
             return PathClass.EXCLUDED;
         }
         if (matchesAny(normalizedPath, properties.getPaths().getExcluded())) {
             return PathClass.EXCLUDED;
         }
-        if (matchesAny(normalizedPath, properties.getPaths().getCost())) {
+        if (matchesAny(normalizedPath, properties.getPaths().getCost()) && consumesResource(method)) {
             return PathClass.COST;
         }
         return PathClass.GENERAL;
+    }
+
+    /** 호출이 외부 자원을 실제로 쓰는 메서드인가. */
+    private boolean consumesResource(String method) {
+        java.util.List<String> costMethods = properties.getPaths().getCostMethods();
+        if (costMethods == null || costMethods.isEmpty()) {
+            return true;
+        }
+        if (method == null) {
+            return false;
+        }
+        for (String allowed : costMethods) {
+            if (allowed != null && allowed.equalsIgnoreCase(method)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

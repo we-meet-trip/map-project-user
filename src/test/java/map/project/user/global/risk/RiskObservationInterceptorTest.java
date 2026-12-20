@@ -33,15 +33,20 @@ class RiskObservationInterceptorTest {
     private final RiskEngine engine = new RiskEngine(properties, counters);
 
     private final List<String> incremented = new ArrayList<>();
+    private final List<String> decremented = new ArrayList<>();
 
     private final RiskObservationInterceptor interceptor =
-            new RiskObservationInterceptor(properties, classifier, counters, engine, subjectResolver);
+            new RiskObservationInterceptor(properties, classifier, counters, engine);
 
     {
         when(counters.readAll(anyList())).thenReturn(Optional.of(java.util.Map.of()));
         when(counters.increment(any(), any())).thenAnswer(call -> {
             incremented.add(call.getArgument(0));
             return Optional.of(1L);
+        });
+        when(counters.decrement(any())).thenAnswer(call -> {
+            decremented.add(call.getArgument(0));
+            return Optional.of(0L);
         });
     }
 
@@ -175,42 +180,6 @@ class RiskObservationInterceptorTest {
     }
 
     @Test
-    void 만료된_토큰으로_온_요청은_주체를_찾아_실패를_센다() {
-        MockHttpServletRequest request = request("GET", "/api/v1/places");
-        request.setAttribute(JwtAuthenticationFilter.REJECTED_TOKEN_ATTR, ErrorCode.EXPIRED_TOKEN);
-        when(subjectResolver.resolve(any())).thenReturn(Optional.of(USER));
-
-        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
-
-        assertThat(incremented).containsExactly(RiskCounters.key(RiskEngine.COUNTER_AUTH_FAIL, USER));
-    }
-
-    @Test
-    void 폐기된_토큰도_같은_방식으로_센다() {
-        MockHttpServletRequest request = request("GET", "/api/v1/places");
-        request.setAttribute(JwtAuthenticationFilter.REJECTED_TOKEN_ATTR, ErrorCode.BLACKLISTED_TOKEN);
-        when(subjectResolver.resolve(any())).thenReturn(Optional.of(USER));
-
-        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
-
-        assertThat(incremented).containsExactly(RiskCounters.key(RiskEngine.COUNTER_AUTH_FAIL, USER));
-    }
-
-    @Test
-    void 인증_경로에서_거절된_토큰은_세지_않는다() {
-        // 토큰이 만료돼 재발급을 받으러 가는 것은 정상 흐름이고, 그때 묵은 토큰이
-        // 머리에 함께 실려 온다. 이것을 실패로 세면 토큰이 만료된 모든 사용자가
-        // 가만히 있어도 위험 점수를 쌓는다.
-        MockHttpServletRequest request = request("POST", "/api/v1/auth/token/refresh");
-        request.setAttribute(JwtAuthenticationFilter.REJECTED_TOKEN_ATTR, ErrorCode.EXPIRED_TOKEN);
-        when(subjectResolver.resolve(any())).thenReturn(Optional.of(USER));
-
-        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
-
-        assertThat(incremented).isEmpty();
-    }
-
-    @Test
     void 위조된_토큰은_주체를_믿을_수_없어_세지_않는다() {
         // 서명이 깨진 토큰의 주체로 카운터 열쇠를 만들면, 남의 식별자를 적어 보내
         // 그 사람의 점수를 올릴 수 있다.
@@ -224,16 +193,6 @@ class RiskObservationInterceptorTest {
     }
 
     @Test
-    void 토큰_거절_표시가_없으면_주체를_읽지_않는다() {
-        // 정상 요청에서 토큰을 다시 파싱하는 비용이 들지 않아야 한다.
-        MockHttpServletRequest request = request("GET", "/api/v1/places");
-
-        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
-
-        verify(subjectResolver, never()).resolve(any());
-    }
-
-    @Test
     void 관찰_구간이_설정값_그대로_카운터_수명이_된다() throws Exception {
         login();
 
@@ -241,5 +200,96 @@ class RiskObservationInterceptorTest {
 
         verify(counters).increment(RiskCounters.key(RiskEngine.COUNTER_COST, USER),
                 Duration.ofSeconds(properties.getCostPathSpike().getWindowSeconds()));
+    }
+
+    // ── 차단이 신호를 만드는 되먹임 ─────────────────────────────────────
+
+    @Test
+    void 위험_차단이_낸_403_은_권한거부_신호로_세지_않는다() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/recommend");
+        request.setAttribute(RiskObservationInterceptor.SUBJECT_ATTR, USER);
+        request.setAttribute(RiskEnforcementInterceptor.ENFORCEMENT_ATTR, EnforcementDecision.BLOCK);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        response.setStatus(403);
+
+        interceptor.afterCompletion(request, response, null, null);
+
+        // 차단된 사용자가 재시도할 때마다 신호가 붙으면, 재시도만으로 창이 계속
+        // 늘어나 스스로 풀려날 수 없게 된다.
+        assertThat(incremented).doesNotContain(
+                RiskCounters.key(RiskEngine.COUNTER_FORBIDDEN, USER));
+    }
+
+    @Test
+    void 진짜_권한_거부_403_은_그대로_센다() {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/admin/users");
+        request.setAttribute(RiskObservationInterceptor.SUBJECT_ATTR, USER);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        response.setStatus(403);
+
+        interceptor.afterCompletion(request, response, null, null);
+
+        assertThat(incremented).contains(
+                RiskCounters.key(RiskEngine.COUNTER_FORBIDDEN, USER));
+    }
+
+    // ── 막힌 요청이 창을 연장하지 않는다 ──────────────────────────────
+
+    /** preHandle 로 한 번 세고, 주어진 판정으로 끝낸다. */
+    private void requestEndingWith(EnforcementDecision decision) throws Exception {
+        login();
+        MockHttpServletRequest request = request("POST", "/api/v1/recommend");
+        interceptor.preHandle(request, new MockHttpServletResponse(), null);
+        if (decision != null) {
+            request.setAttribute(RiskEnforcementInterceptor.ENFORCEMENT_ATTR, decision);
+        }
+        interceptor.afterCompletion(request, new MockHttpServletResponse(), null, null);
+    }
+
+    @Test
+    void 제한된_요청은_세었던_것을_되돌린다() throws Exception {
+        requestEndingWith(EnforcementDecision.THROTTLE);
+
+        String key = RiskCounters.key(RiskEngine.COUNTER_COST, USER);
+        assertThat(incremented).contains(key);
+        assertThat(decremented).contains(key);
+    }
+
+    @Test
+    void 차단된_요청도_되돌린다() throws Exception {
+        requestEndingWith(EnforcementDecision.BLOCK);
+
+        assertThat(decremented).contains(RiskCounters.key(RiskEngine.COUNTER_COST, USER));
+    }
+
+    @Test
+    void 통과한_요청은_되돌리지_않는다() throws Exception {
+        requestEndingWith(EnforcementDecision.ALLOW);
+
+        assertThat(incremented).contains(RiskCounters.key(RiskEngine.COUNTER_COST, USER));
+        assertThat(decremented).isEmpty();
+    }
+
+    @Test
+    void 집행이_붙지_않은_환경에서는_되돌리지_않는다() throws Exception {
+        requestEndingWith(null);
+
+        assertThat(decremented).isEmpty();
+    }
+
+    @Test
+    void 막힌_뒤_재시도를_반복해도_창이_늘지_않는다() throws Exception {
+        // 이것이 고치려는 증상이다. 되돌리지 않으면 재시도 횟수만큼 창이 채워져
+        // 가만히 기다리는 것 말고는 풀려날 방법이 없다.
+        for (int retry = 1; retry <= 10; retry++) {
+            requestEndingWith(EnforcementDecision.THROTTLE);
+        }
+
+        String key = RiskCounters.key(RiskEngine.COUNTER_COST, USER);
+        long added = incremented.stream().filter(key::equals).count();
+        long undone = decremented.stream().filter(key::equals).count();
+        assertThat(added).isEqualTo(10);
+        assertThat(undone).isEqualTo(10);
+        assertThat(added - undone).isZero();
     }
 }
