@@ -25,10 +25,8 @@ public class RiskInterceptorConfiguration {
     WebMvcConfigurer riskObservation(RiskProperties properties,
                                      PathClassifier classifier,
                                      RiskCounters counters,
-                                     RiskEngine engine,
-                                     RiskSubjectResolver subjectResolver) {
-        RiskObservationInterceptor interceptor = new RiskObservationInterceptor(
-                properties, classifier, counters, engine, subjectResolver);
+                                     RiskEngine engine) {
+        RiskObservationInterceptor interceptor = new RiskObservationInterceptor(properties, classifier, counters, engine);
         return new WebMvcConfigurer() {
             @Override
             public void addInterceptors(InterceptorRegistry registry) {

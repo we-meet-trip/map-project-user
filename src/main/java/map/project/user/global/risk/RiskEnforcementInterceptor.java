@@ -36,7 +36,7 @@ public class RiskEnforcementInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        PathClass pathClass = classifier.classify(classifier.normalize(request));
+        PathClass pathClass = classifier.classify(request.getMethod(), classifier.normalize(request));
         EnforcementDecision decision = policy.decide(pathClass, assessment);
 
         request.setAttribute(ENFORCEMENT_ATTR, decision);

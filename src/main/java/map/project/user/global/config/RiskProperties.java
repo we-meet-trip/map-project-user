@@ -56,6 +56,13 @@ public class RiskProperties {
         private List<String> cost = List.of("/api/v1/recommend", "/api/v1/trip");
         /** 평가하지 않는 경로. 인증 경로는 기존 RateLimitFilter 가 맡는다. */
         private List<String> excluded = List.of("/api/v1/auth");
+        /**
+         * 고비용으로 셀 메서드.
+         *
+         * 같은 경로라도 결과를 만드는 호출만 자원을 쓴다. 조회는 이미 만들어 둔
+         * 것을 읽을 뿐이라 빠진다. 비우면 메서드를 가리지 않는다.
+         */
+        private List<String> costMethods = List.of("POST", "PUT", "PATCH", "DELETE");
     }
 
     /**

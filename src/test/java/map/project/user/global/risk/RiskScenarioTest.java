@@ -252,14 +252,30 @@ class RiskScenarioTest {
     // 뒤집고 이 주석을 조정 내역과 함께 고친다.
 
     @Test
-    void 오탐_재현_추천_결과를_3초마다_조회하면_10번째_요청부터_제한된다() throws Exception {
+    void 추천_결과를_3초마다_조회해도_제한되지_않는다() throws Exception {
+        // 역할 C 가 찾은 오탐을 고친 뒤의 기대값이다. 접수(POST)만 고비용으로
+        // 세므로, Retry-After 에 맞춘 조회(GET)는 쿼터를 깎지 않는다.
         mockMvc.perform(post("/api/v1/recommend")).andExpect(status().isOk());
-        for (int poll = 1; poll <= 8; poll++) {
+
+        // agent 상한 60초 동안 3초 간격이면 20회. 예전에는 9번째에서 걸렸다.
+        for (int poll = 1; poll <= 20; poll++) {
             mockMvc.perform(get("/api/v1/recommend/job-1")).andExpect(status().isOk());
         }
 
-        // 고비용 경로 10번째 요청(접수 1 + 조회 9) — 접수 후 약 27초.
-        mockMvc.perform(get("/api/v1/recommend/job-1")).andExpect(status().isTooManyRequests());
+        assertThat(lastAuditLine())
+                .contains("decision=ALLOW")
+                .doesNotContain("COST_PATH_SPIKE");
+    }
+
+    @Test
+    void 추천_접수를_연달아_열번_하면_고비용_신호가_걸린다() throws Exception {
+        // 조회를 뺀 대신 접수 자체는 그대로 잡히는지 확인한다. 쿼터를 소진시키는
+        // 공격은 접수에서 일어나므로 여기가 막히면 탐지 능력이 줄어든 것이다.
+        for (int submit = 1; submit <= 9; submit++) {
+            mockMvc.perform(post("/api/v1/recommend")).andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/api/v1/recommend")).andExpect(status().isTooManyRequests());
 
         assertThat(lastAuditLine())
                 .contains("COST_PATH_SPIKE(10/10)")
@@ -279,7 +295,7 @@ class RiskScenarioTest {
                 new Ordered(RiskAuditConfiguration.ORDER,
                         new RiskAuditInterceptor(properties)),
                 new Ordered(RiskInterceptorConfiguration.ORDER,
-                        new RiskObservationInterceptor(properties, classifier, counters, engine, subjectResolver)),
+                        new RiskObservationInterceptor(properties, classifier, counters, engine)),
                 new Ordered(RiskEnforcementConfiguration.ORDER,
                         new RiskEnforcementInterceptor(classifier, new RiskEnforcementPolicy(), new ObjectMapper()))));
         chain.sort(Comparator.comparingInt(Ordered::order));
