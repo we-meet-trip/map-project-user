@@ -87,6 +87,44 @@ docker compose up -d redis          # 테스트가 쓰는 Redis(로컬 6379)
 - hub: 날씨·장소·경로·이동수단, 좌표는 `loc` 봉투.
 - 운영 콘솔: `/internal/admin/**`(사설 대역 + 전용 토큰).
 
+## 위험 기반 접근 제어 (Zero Trust)
+
+로그인한 사용자라도 요청마다 위험을 다시 평가해 허용·제한·차단한다. 기존 인증·인가는 그대로 두고, 그 뒤에 인터셉터 세 개를 덧붙였다(`global/risk`).
+
+| 순서 | 인터셉터 | 하는 일 |
+|---|---|---|
+| -1 | `RiskAuditInterceptor` | 판정을 `risk.audit` 로그 한 줄로 남긴다. 허용까지 모두 남기며, 집행이 막은 요청도 빠지지 않게 맨 앞에 등록한다 |
+| 1 | `RiskObservationInterceptor` | 주체별 Redis 카운터를 올리고 신호·점수·등급을 매긴다. 막지 않는다 |
+| 2 | `RiskEnforcementInterceptor` | 등급 × 경로 등급으로 ALLOW / THROTTLE(429) / BLOCK(403) / ALLOW_WITH_WARN 을 정한다 |
+
+**정책** — 신호·임계값·점수·경로 등급은 모두 `application.yml` 의 `risk:` 에 있어 코드를 고치지 않고 조정한다. 정책 판은 `USER_RISK_POLICY_VERSION`(기본 `v1`)이고 기록에 함께 남는다.
+
+| | LOW (0~29) | MEDIUM (30~59) | HIGH (60~100) | 평가 불가 |
+|---|---|---|---|---|
+| 고비용 `/api/v1/recommend/**` · `/api/v1/trip/**` | 허용 | 제한 (429) | 차단 (403) | 차단 |
+| 일반 조회 나머지 `/api/v1/**` | 허용 | 허용 | 제한 (429) | 허용 + 경고 |
+
+`/api/v1/auth/**` 와 비로그인 요청은 평가하지 않는다(주소 기준 제한이 맡는다).
+
+**실행** — 기본으로 켜져 있다. `USER_RISK_ENABLED=false` 한 줄로 평가·집행·기록을 모두 끈다.
+
+**기록** — 한 요청에 한 줄이며, 발동한 신호에는 관측값/임계값이 붙는다. 토큰·비밀번호·`Authorization` 헤더·요청 본문은 남기지 않는다.
+
+```
+risk.audit user_id=42 method=POST path=/api/v1/recommend score=60 level=HIGH signals=[AUTH_FAIL_BURST(5/5), SENSITIVE_AFTER_FAIL] policy_version=v1 evaluated_at=... decision=BLOCK degraded=false
+```
+
+**테스트**
+
+```sh
+./gradlew test --tests "map.project.user.global.risk.*"
+```
+
+- `RiskScenarioTest` — 기획서 9장 시나리오 6종(정상 흐름 · 실패 후 일반 조회 · 실패 후 고비용 · 위험 헤더 주입 · 관문 우회 · 평가 불가)과 알려진 오탐 재현
+- `RiskAuditChainOrderTest` — 실제 인터셉터 체인에서 제한·차단까지 기록되는지
+- 정상 시나리오 목록과 알려진 오탐: [docs/risk/normal-scenarios.md](docs/risk/normal-scenarios.md)
+- 집행 전후 지연 측정(k6): [docs/risk/performance.md](docs/risk/performance.md), 스크립트 `scripts/risk-perf/risk-latency.js`
+
 ## 폴더 구조
 
 ```
