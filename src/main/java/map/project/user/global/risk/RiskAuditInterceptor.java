@@ -2,6 +2,7 @@ package map.project.user.global.risk;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.util.UUID;
 import map.project.user.global.config.RiskProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,10 +25,31 @@ public class RiskAuditInterceptor implements HandlerInterceptor {
 
     private static final Logger log = LoggerFactory.getLogger(RiskAuditInterceptor.class);
 
+    /**
+     * 기록 한 줄을 가리키는 식별자. 서버가 요청마다 새로 만든다.
+     *
+     * 요청자가 보낸 X-Request-Id 같은 헤더는 쓰지 않는다. 받아 쓰면 남의 기록과
+     * 같은 번호를 붙이거나 기록을 서로 섞을 수 있다(6-2 클라이언트 값 불신).
+     */
+    static final String REQUEST_ID_ATTR = "map.risk.request-id";
+
     private final RiskProperties properties;
 
     public RiskAuditInterceptor(RiskProperties properties) {
         this.properties = properties;
+    }
+
+    /**
+     * 식별자만 붙이고 언제나 통과시킨다. 이 인터셉터는 아무것도 막지 않는다.
+     *
+     * 맨 앞(order -1)에 등록되므로 뒤에서 집행이 요청을 멈춰도 식별자는 이미 붙어 있다.
+     */
+    @Override
+    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        if (properties.isEnabled()) {
+            request.setAttribute(REQUEST_ID_ATTR, UUID.randomUUID().toString());
+        }
+        return true;
     }
 
     @Override
@@ -52,7 +74,7 @@ public class RiskAuditInterceptor implements HandlerInterceptor {
         log.info("risk.audit"
                         + " user_id={} method={} path={}"
                         + " score={} level={} signals={} policy_version={} evaluated_at={}"
-                        + " decision={} degraded={}",
+                        + " decision={} degraded={} request_id={}",
                 userId,
                 request.getMethod(),
                 request.getRequestURI(),
@@ -62,7 +84,8 @@ public class RiskAuditInterceptor implements HandlerInterceptor {
                 assessment.policyVersion(),
                 assessment.evaluatedAt(),
                 decision,
-                assessment.degraded());
+                assessment.degraded(),
+                request.getAttribute(REQUEST_ID_ATTR));
     }
 
     /**
