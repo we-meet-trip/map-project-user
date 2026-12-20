@@ -108,10 +108,10 @@ docker compose up -d redis          # 테스트가 쓰는 Redis(로컬 6379)
 
 **실행** — 기본으로 켜져 있다. `USER_RISK_ENABLED=false` 한 줄로 평가·집행·기록을 모두 끈다.
 
-**기록** — 한 요청에 한 줄이며, 발동한 신호에는 관측값/임계값이 붙는다. 토큰·비밀번호·`Authorization` 헤더·요청 본문은 남기지 않는다.
+**기록** — 한 요청에 한 줄이며, 발동한 신호에는 관측값/임계값이 붙는다. `request_id` 는 서버가 요청마다 새로 만들고, 요청자가 보낸 `X-Request-Id` 는 쓰지 않는다. 토큰·비밀번호·`Authorization` 헤더·요청 본문은 남기지 않는다.
 
 ```
-risk.audit user_id=42 method=POST path=/api/v1/recommend score=60 level=HIGH signals=[AUTH_FAIL_BURST(5/5), SENSITIVE_AFTER_FAIL] policy_version=v1 evaluated_at=... decision=BLOCK degraded=false
+risk.audit user_id=42 method=POST path=/api/v1/recommend score=60 level=HIGH signals=[AUTH_FAIL_BURST(5/5), SENSITIVE_AFTER_FAIL] policy_version=v1 evaluated_at=... decision=BLOCK degraded=false request_id=3f2b8c1e-...
 ```
 
 **테스트**
@@ -122,7 +122,9 @@ risk.audit user_id=42 method=POST path=/api/v1/recommend score=60 level=HIGH sig
 
 - `RiskScenarioTest` — 기획서 9장 시나리오 6종(정상 흐름 · 실패 후 일반 조회 · 실패 후 고비용 · 위험 헤더 주입 · 관문 우회 · 평가 불가)과 알려진 오탐 재현
 - `RiskAuditChainOrderTest` — 실제 인터셉터 체인에서 제한·차단까지 기록되는지
+- 시나리오 6종 결과표: [docs/risk/scenario-results.md](docs/risk/scenario-results.md)
 - 정상 시나리오 목록과 알려진 오탐: [docs/risk/normal-scenarios.md](docs/risk/normal-scenarios.md)
+- 실제 스택의 `risk.audit` 로그 분석(오탐 후보·임계 여유): `python3 scripts/risk/analyze_audit.py audit.log`
 - 집행 전후 지연 측정(k6): [docs/risk/performance.md](docs/risk/performance.md), 스크립트 `scripts/risk-perf/risk-latency.js`
 
 ## 폴더 구조

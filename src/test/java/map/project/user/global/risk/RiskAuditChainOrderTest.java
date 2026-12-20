@@ -126,7 +126,50 @@ class RiskAuditChainOrderTest {
                 .contains("degraded=true");
     }
 
+    // ── request_id ─────────────────────────────────────────────────────────
+
+    @Test
+    void 차단된_요청에도_서버가_만든_request_id_가_남는다() throws Exception {
+        mockMvc(RiskLevel.HIGH, false)
+                .perform(post("/api/v1/recommend"))
+                .andExpect(status().isForbidden());
+
+        assertThat(recordedLine()).containsPattern(REQUEST_ID);
+    }
+
+    @Test
+    void 요청자가_보낸_X_Request_Id_는_쓰지_않는다() throws Exception {
+        mockMvc(RiskLevel.LOW, false)
+                .perform(post("/api/v1/recommend").header("X-Request-Id", "attacker-chosen-id"))
+                .andExpect(status().isOk());
+
+        assertThat(recordedLine())
+                .doesNotContain("attacker-chosen-id")
+                .containsPattern(REQUEST_ID);
+    }
+
+    @Test
+    void request_id_는_요청마다_다르다() throws Exception {
+        MockMvc mvc = mockMvc(RiskLevel.LOW, false);
+        mvc.perform(post("/api/v1/recommend")).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/recommend")).andExpect(status().isOk());
+
+        assertThat(appender.list).hasSize(2);
+        String first = requestIdOf(appender.list.get(0).getFormattedMessage());
+        String second = requestIdOf(appender.list.get(1).getFormattedMessage());
+        assertThat(first).isNotEqualTo(second);
+    }
+
     // ── 헬퍼 ───────────────────────────────────────────────────────────────
+
+    private static final java.util.regex.Pattern REQUEST_ID = java.util.regex.Pattern.compile(
+            "request_id=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+    private static String requestIdOf(String line) {
+        java.util.regex.Matcher m = REQUEST_ID.matcher(line);
+        assertThat(m.find()).as(line).isTrue();
+        return m.group();
+    }
 
     /** 기록된 한 줄을 완성된 문장으로 돌려준다. */
     private String recordedLine() {
